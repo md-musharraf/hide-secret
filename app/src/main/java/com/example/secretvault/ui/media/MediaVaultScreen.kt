@@ -4,13 +4,17 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.MediaController
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -72,7 +77,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.secretvault.data.VaultRepository
+import java.io.File
 import com.example.secretvault.model.VaultItem
 import com.example.secretvault.model.VaultMode
 import com.example.secretvault.model.VaultType
@@ -193,7 +200,7 @@ fun MediaVaultScreen(
 
     // Export launcher
     val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("image/jpeg")
+        contract = ActivityResultContracts.CreateDocument("*/*")
     ) { destUri ->
         if (destUri != null && key != null && selectedItemForViewer != null) {
             scope.launch {
@@ -208,24 +215,41 @@ fun MediaVaultScreen(
     }
 
     if (selectedItemForViewer != null && key != null) {
-        // Fullscreen Viewer
-        FullscreenImageViewer(
-            item = selectedItemForViewer!!,
-            key = key,
-            repository = repository,
-            onClose = { selectedItemForViewer = null },
-            onExport = {
-                exportLauncher.launch(selectedItemForViewer!!.name)
-            },
-            onDelete = {
-                scope.launch {
-                    repository.moveToTrash(selectedItemForViewer!!)
-                    selectedItemForViewer = null
-                    refreshList()
-                    Toast.makeText(context, "Moved to Recycle Bin", Toast.LENGTH_SHORT).show()
+        if (selectedItemForViewer!!.vaultType == VaultType.VIDEO) {
+            FullscreenVideoViewer(
+                item = selectedItemForViewer!!,
+                key = key,
+                repository = repository,
+                onClose = { selectedItemForViewer = null },
+                onExport = { exportLauncher.launch(selectedItemForViewer!!.name) },
+                onDelete = {
+                    scope.launch {
+                        repository.moveToTrash(selectedItemForViewer!!)
+                        selectedItemForViewer = null
+                        refreshList()
+                        Toast.makeText(context, "Moved to Recycle Bin", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            }
-        )
+            )
+        } else {
+            FullscreenImageViewer(
+                item = selectedItemForViewer!!,
+                key = key,
+                repository = repository,
+                onClose = { selectedItemForViewer = null },
+                onExport = {
+                    exportLauncher.launch(selectedItemForViewer!!.name)
+                },
+                onDelete = {
+                    scope.launch {
+                        repository.moveToTrash(selectedItemForViewer!!)
+                        selectedItemForViewer = null
+                        refreshList()
+                        Toast.makeText(context, "Moved to Recycle Bin", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+        }
     } else {
         Scaffold(
             topBar = {
@@ -353,6 +377,7 @@ fun MediaVaultScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaThumbnailItem(
     item: VaultItem,
@@ -363,12 +388,12 @@ fun MediaThumbnailItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(item.id, key) {
         if (key != null && bitmap == null) {
             bitmap = withContext(Dispatchers.IO) {
-                repository.loadDecryptedBitmap(item, key)
+                repository.loadDecryptedThumbnail(item, key)
             }
         }
     }
@@ -378,7 +403,10 @@ fun MediaThumbnailItem(
             .aspectRatio(1f)
             .clip(RoundedCornerShape(8.dp))
             .background(VaultCardBackground)
-            .clickable { onClick() }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .then(
                 if (isSelected) Modifier.border(2.dp, VaultEmerald, RoundedCornerShape(8.dp)) else Modifier
             ),
@@ -435,6 +463,95 @@ fun MediaThumbnailItem(
                         modifier = Modifier.size(14.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FullscreenVideoViewer(
+    item: VaultItem,
+    key: SecretKey,
+    repository: VaultRepository,
+    onClose: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var tempVideoFile by remember { mutableStateOf<File?>(null) }
+    var loadError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(item.id) {
+        tempVideoFile = try {
+            repository.createDecryptedTempMediaFile(item, key)
+        } catch (e: Exception) {
+            loadError = true
+            null
+        }
+    }
+
+    DisposableEffect(item.id) {
+        onDispose {
+            tempVideoFile?.delete()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = item.name,
+                        color = VaultTextPrimary,
+                        fontSize = 16.sp,
+                        maxLines = 1
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onExport) {
+                        Icon(Icons.Default.FileDownload, contentDescription = "Export Video", tint = VaultEmerald)
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete to Trash", tint = VaultRed)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black.copy(alpha = 0.8f))
+            )
+        },
+        containerColor = Color.Black
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentAlignment = Alignment.Center
+        ) {
+            val videoFile = tempVideoFile
+            if (loadError) {
+                Text("Unable to decrypt video", color = VaultRed, fontSize = 14.sp)
+            } else if (videoFile != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            val controller = MediaController(ctx)
+                            controller.setAnchorView(this)
+                            setMediaController(controller)
+                            setVideoPath(videoFile.absolutePath)
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = false
+                                start()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                CircularProgressIndicator(color = VaultEmerald)
             }
         }
     }

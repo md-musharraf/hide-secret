@@ -61,6 +61,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import com.example.secretvault.applock.AppLockManager
 import com.example.secretvault.data.VaultRepository
 import com.example.secretvault.model.VaultMode
 import com.example.secretvault.model.VaultStats
@@ -95,7 +97,9 @@ fun VaultDashboardScreen(
     onNavigateToTrash: () -> Unit,
     onLockVault: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val appLockManager = remember { AppLockManager.getInstance(context) }
     val isDecoy = vaultMode == VaultMode.DECOY
     var stats by remember { mutableStateOf(VaultStats()) }
     var showGuideDialog by remember { mutableStateOf(false) }
@@ -105,7 +109,11 @@ fun VaultDashboardScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch {
-                    stats = repository.getStats(isDecoy)
+                    stats = repository.getStats(
+                        isDecoy = isDecoy,
+                        key = securityManager.activeSecretKey,
+                        lockedAppsCount = appLockManager.getLockedPackages().size
+                    )
                 }
             }
         }
@@ -116,7 +124,11 @@ fun VaultDashboardScreen(
     }
 
     LaunchedEffect(vaultMode) {
-        stats = repository.getStats(isDecoy)
+        stats = repository.getStats(
+            isDecoy = isDecoy,
+            key = securityManager.activeSecretKey,
+            lockedAppsCount = appLockManager.getLockedPackages().size
+        )
     }
 
     if (showGuideDialog) {
@@ -220,49 +232,51 @@ fun VaultDashboardScreen(
                             )
                             .padding(20.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text(
-                                    text = "PROTECTED ASSETS",
-                                    color = VaultEmerald,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.sp
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                val totalItems = stats.photosCount + stats.videosCount + stats.audiosCount + stats.docsCount + stats.notesCount
-                                Text(
-                                    text = "$totalItems Hidden Secrets",
-                                    color = VaultTextPrimary,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Encrypted in military sandbox",
-                                    color = VaultTextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(VaultEmerald.copy(alpha = 0.2f)),
-                                contentAlignment = Alignment.Center
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Security,
-                                    contentDescription = null,
-                                    tint = VaultEmerald,
-                                    modifier = Modifier.size(28.dp)
-                                )
+                                Column {
+                                    Text(
+                                        text = "PROTECTED ASSETS",
+                                        color = VaultEmerald,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.sp
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    val totalItems = stats.photosCount + stats.videosCount + stats.audiosCount + stats.docsCount + stats.notesCount
+                                    Text(
+                                        text = "$totalItems Hidden Secrets",
+                                        color = VaultTextPrimary,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Encrypted in military sandbox",
+                                        color = VaultTextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(VaultEmerald.copy(alpha = 0.2f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Security,
+                                        contentDescription = null,
+                                        tint = VaultEmerald,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
                             }
+                            StorageBreakdownBar(stats = stats, modifier = Modifier.padding(top = 16.dp))
                         }
-                        StorageBreakdownBar(stats = stats, modifier = Modifier.padding(top = 16.dp))
                     }
                 }
             }
@@ -315,7 +329,7 @@ fun VaultDashboardScreen(
             item {
                 VaultCategoryCard(
                     title = "App Locker",
-                    subtitle = "Disguise & Protect",
+                    subtitle = if (stats.lockedAppsCount > 0) "${stats.lockedAppsCount} apps protected" else "Disguise & Protect",
                     icon = Icons.Default.Apps,
                     color = VaultAmber,
                     onClick = onNavigateToAppLock

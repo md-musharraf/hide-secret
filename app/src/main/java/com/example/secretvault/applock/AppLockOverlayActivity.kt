@@ -300,15 +300,12 @@ class AppLockOverlayActivity : ComponentActivity() {
                                                                 if (enteredPin.length < 8) {
                                                                     enteredPin += key
                                                                 }
-                                                                // Check PIN
-                                                                if (enteredPin.length >= 4) {
-                                                                    val mode = securityManager.verifyPin(enteredPin)
+                                                                val expectedLengths = securityManager.getExpectedPinLengths()
+                                                                if (enteredPin.length in expectedLengths) {
+                                                                    val mode = securityManager.verifyPin(enteredPin, recordFailure = false)
                                                                     if (mode != VaultMode.LOCKED) {
                                                                         appLockManager.unlockForSession(targetPackage)
                                                                         finish()
-                                                                    } else if (enteredPin.length >= 4) {
-                                                                        // Check on 4 digits or let user continue
-                                                                        // If failed on 4 digits, check if longer PIN
                                                                     }
                                                                 }
                                                             }

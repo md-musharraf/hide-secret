@@ -3,6 +3,7 @@ package com.example.secretvault.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import com.example.secretvault.cache.VaultMemoryCache
 import com.example.secretvault.model.SecretNote
@@ -26,7 +27,6 @@ class VaultRepository(private val context: Context) {
 
     private val baseDir: File = File(context.filesDir, "vault_storage").apply {
         if (!exists()) mkdirs()
-        // Put .nomedia file
         File(this, ".nomedia").createNewFile()
     }
 
@@ -71,7 +71,11 @@ class VaultRepository(private val context: Context) {
         return File(getStorageDir(isDecoy), "vault_index.json")
     }
 
-    private fun getNotesFile(isDecoy: Boolean): File {
+    private fun getEncryptedNotesFile(isDecoy: Boolean): File {
+        return File(getStorageDir(isDecoy), "vault_notes.enc")
+    }
+
+    private fun getLegacyNotesFile(isDecoy: Boolean): File {
         return File(getStorageDir(isDecoy), "vault_notes.json")
     }
 
@@ -80,12 +84,7 @@ class VaultRepository(private val context: Context) {
     suspend fun getItems(isDecoy: Boolean): List<VaultItem> = withContext(Dispatchers.IO) {
         val file = getIndexFile(isDecoy)
         if (!file.exists()) {
-            if (isDecoy) {
-                // Populate default decoy items if empty
-                populateDefaultDecoy(isDecoy)
-            } else {
-                return@withContext emptyList<VaultItem>()
-            }
+            return@withContext emptyList()
         }
         try {
             val jsonStr = file.readText()
@@ -224,7 +223,7 @@ class VaultRepository(private val context: Context) {
             FileInputStream(encFile).use { inStream ->
                 context.contentResolver.openOutputStream(destinationUri)?.use { outStream ->
                     CryptoEngine.decryptStream(inStream, outStream, key)
-                }
+                } ?: return@withContext false
             }
             true
         } catch (e: Exception) {
@@ -242,8 +241,83 @@ class VaultRepository(private val context: Context) {
         return File(parentDir, item.encryptedFileName)
     }
 
+    suspend fun loadDecryptedThumbnail(item: VaultItem, key: SecretKey, targetSizePx: Int = 360): Bitmap? = withContext(Dispatchers.IO) {
+        val cacheKey = "thumb_${item.id}"
+        VaultMemoryCache.get(cacheKey)?.let { return@withContext it }
+
+        if (item.vaultType == VaultType.VIDEO) {
+            return@withContext loadVideoThumbnail(item, key, cacheKey)
+        }
+
+        try {
+            val encFile = getEncryptedFile(item)
+            if (!encFile.exists()) return@withContext null
+
+            val outStream = ByteArrayOutputStream()
+            FileInputStream(encFile).use { inStream ->
+                CryptoEngine.decryptStream(inStream, outStream, key)
+            }
+            val decryptedBytes = outStream.toByteArray()
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(decryptedBytes, 0, decryptedBytes.size, bounds)
+            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, targetSizePx, targetSizePx)
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bitmap = BitmapFactory.decodeByteArray(decryptedBytes, 0, decryptedBytes.size, decodeOpts)
+            if (bitmap != null) {
+                VaultMemoryCache.put(cacheKey, bitmap)
+            }
+            bitmap
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun loadVideoThumbnail(item: VaultItem, key: SecretKey, cacheKey: String): Bitmap? {
+        var tempFile: File? = null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val cacheDir = File(context.cacheDir, "vault_temp").apply { if (!exists()) mkdirs() }
+            val ext = item.name.substringAfterLast('.', "mp4")
+            tempFile = File(cacheDir, "thumb_${item.id}.$ext")
+            val encFile = getEncryptedFile(item)
+            if (!encFile.exists()) return null
+
+            FileInputStream(encFile).use { inStream ->
+                FileOutputStream(tempFile).use { outStream ->
+                    CryptoEngine.decryptStream(inStream, outStream, key)
+                }
+            }
+            retriever.setDataSource(tempFile.absolutePath)
+            val frame = retriever.getFrameAtTime(0)
+            if (frame != null) {
+                VaultMemoryCache.put(cacheKey, frame)
+            }
+            frame
+        } catch (e: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {}
+            tempFile?.delete()
+        }
+    }
+
+    private fun calculateInSampleSize(width: Int, height: Int, reqWidth: Int, reqHeight: Int): Int {
+        var inSampleSize = 1
+        if (height > reqHeight || width > reqWidth) {
+            val halfHeight = height / 2
+            val halfWidth = width / 2
+            while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize.coerceAtLeast(1)
+    }
+
     suspend fun loadDecryptedBitmap(item: VaultItem, key: SecretKey): Bitmap? = withContext(Dispatchers.IO) {
-        // Fast path: check memory cache first
         VaultMemoryCache.get(item.id)?.let { return@withContext it }
 
         try {
@@ -299,21 +373,56 @@ class VaultRepository(private val context: Context) {
         VaultMemoryCache.clear()
         val cacheDir = File(context.cacheDir, "vault_temp")
         if (cacheDir.exists()) {
-            cacheDir.listFiles()?.forEach { it.delete() }
+            cacheDir.listFiles()?.forEach { file ->
+                shredAndDeleteFile(file)
+            }
         }
+    }
+
+    private fun moveFileSafely(src: File, dest: File) {
+        if (!src.exists()) return
+        if (!src.renameTo(dest)) {
+            src.inputStream().use { input ->
+                dest.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            src.delete()
+        }
+    }
+
+    private fun shredAndDeleteFile(file: File) {
+        if (!file.exists()) return
+        try {
+            val length = file.length()
+            if (length > 0) {
+                val zeroBuffer = ByteArray(8192)
+                FileOutputStream(file).use { out ->
+                    var remaining = length
+                    while (remaining > 0) {
+                        val toWrite = minOf(remaining, zeroBuffer.size.toLong()).toInt()
+                        out.write(zeroBuffer, 0, toWrite)
+                        remaining -= toWrite
+                    }
+                    out.flush()
+                }
+            }
+        } catch (_: Exception) {
+            // Best-effort shredding before deletion
+        }
+        file.delete()
     }
 
     suspend fun moveToTrash(item: VaultItem) = withContext(Dispatchers.IO) {
         VaultMemoryCache.remove(item.id)
+        VaultMemoryCache.remove("thumb_${item.id}")
         val currentItems = getItems(item.isDecoy).toMutableList()
         val index = currentItems.indexOfFirst { it.id == item.id }
         if (index != -1) {
             val srcFile = getEncryptedFile(item)
             val updated = item.copy(isInTrash = true, trashedDateMs = System.currentTimeMillis())
             val destFile = getEncryptedFile(updated)
-            if (srcFile.exists()) {
-                srcFile.renameTo(destFile)
-            }
+            moveFileSafely(srcFile, destFile)
             currentItems[index] = updated
             saveItems(currentItems, item.isDecoy)
         }
@@ -326,9 +435,7 @@ class VaultRepository(private val context: Context) {
             val srcFile = getEncryptedFile(item)
             val updated = item.copy(isInTrash = false, trashedDateMs = 0L)
             val destFile = getEncryptedFile(updated)
-            if (srcFile.exists()) {
-                srcFile.renameTo(destFile)
-            }
+            moveFileSafely(srcFile, destFile)
             currentItems[index] = updated
             saveItems(currentItems, item.isDecoy)
         }
@@ -336,93 +443,51 @@ class VaultRepository(private val context: Context) {
 
     suspend fun permanentlyDelete(item: VaultItem) = withContext(Dispatchers.IO) {
         VaultMemoryCache.remove(item.id)
-        val file = getEncryptedFile(item)
-        if (file.exists()) {
-            // Shred file with zeroes
-            try {
-                FileOutputStream(file).use { it.write(ByteArray(file.length().coerceAtMost(4096).toInt())) }
-            } catch (e: Exception) { /* ignore */ }
-            file.delete()
-        }
+        VaultMemoryCache.remove("thumb_${item.id}")
+        shredAndDeleteFile(getEncryptedFile(item))
         val currentItems = getItems(item.isDecoy).filterNot { it.id == item.id }
         saveItems(currentItems, item.isDecoy)
     }
 
-    suspend fun createSampleItem(
-        type: VaultType,
-        key: SecretKey,
-        isDecoy: Boolean
-    ): VaultItem? = withContext(Dispatchers.IO) {
-        try {
-            when (type) {
-                VaultType.PHOTO -> {
-                    val bitmap = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888)
-                    val canvas = android.graphics.Canvas(bitmap)
-                    canvas.drawColor(android.graphics.Color.rgb(16, 185, 129)) // Emerald
-                    val paint = android.graphics.Paint().apply {
-                        color = android.graphics.Color.WHITE
-                        textSize = 28f
-                        textAlign = android.graphics.Paint.Align.CENTER
-                        isAntiAlias = true
-                    }
-                    canvas.drawText("Secret Vault Sample", 180f, 180f, paint)
-                    val stream = ByteArrayOutputStream()
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                    importRawBytes(
-                        bytes = stream.toByteArray(),
-                        name = "sample_photo_${System.currentTimeMillis() % 10000}.png",
-                        mimeType = "image/png",
-                        type = VaultType.PHOTO,
-                        key = key,
-                        isDecoy = isDecoy
-                    )
-                }
-                VaultType.DOCUMENT -> {
-                    val docText = "Confidential Document\n\nSecurity: AES-256-GCM\nDate: 2026-09-07\nStatus: Securely encrypted in vault."
-                    importRawBytes(
-                        bytes = docText.toByteArray(Charsets.UTF_8),
-                        name = "sample_document.txt",
-                        mimeType = "text/plain",
-                        type = VaultType.DOCUMENT,
-                        key = key,
-                        isDecoy = isDecoy
-                    )
-                }
-                else -> null
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
-    }
+    // ================= Notes Operations (AES-256-GCM Encrypted) =================
 
-    // ================= Notes Operations =================
+    suspend fun getNotes(isDecoy: Boolean, key: SecretKey? = null): List<SecretNote> = withContext(Dispatchers.IO) {
+        val encFile = getEncryptedNotesFile(isDecoy)
+        val legacyFile = getLegacyNotesFile(isDecoy)
 
-    suspend fun getNotes(isDecoy: Boolean): List<SecretNote> = withContext(Dispatchers.IO) {
-        val file = getNotesFile(isDecoy)
-        if (!file.exists()) {
-            if (isDecoy) {
-                return@withContext listOf(
-                    SecretNote(
-                        id = UUID.randomUUID().toString(),
-                        title = "Grocery List",
-                        content = "- Milk & Eggs\n- Fresh Vegetables\n- Whole wheat bread\n- Green tea",
-                        category = "Personal",
-                        isDecoy = true
-                    ),
-                    SecretNote(
-                        id = UUID.randomUUID().toString(),
-                        title = "Team Meeting Notes",
-                        content = "Discuss sprint roadmap, update design tickets, follow up on API endpoints.",
-                        category = "General",
-                        isDecoy = true
-                    )
-                )
+        val jsonStr: String? = when {
+            encFile.exists() && key != null -> {
+                try {
+                    val decrypted = CryptoEngine.decryptBytes(encFile.readBytes(), key)
+                    String(decrypted, Charsets.UTF_8)
+                } catch (_: Exception) {
+                    null
+                }
             }
-            return@withContext emptyList<SecretNote>()
+            legacyFile.exists() -> {
+                val plain = try { legacyFile.readText() } catch (_: Exception) { null }
+                // Migrate legacy plaintext notes to encrypted storage seamlessly
+                if (plain != null && key != null) {
+                    try {
+                        val encrypted = CryptoEngine.encryptBytes(plain.toByteArray(Charsets.UTF_8), key)
+                        encFile.writeBytes(encrypted)
+                        shredAndDeleteFile(legacyFile)
+                    } catch (_: Exception) {}
+                }
+                plain
+            }
+            else -> null
         }
+
+        if (jsonStr == null) {
+            if (isDecoy && !encFile.exists() && !legacyFile.exists()) {
+                return@withContext defaultDecoyNotes()
+            }
+            return@withContext emptyList()
+        }
+
         try {
-            val array = JSONArray(file.readText())
+            val array = JSONArray(jsonStr)
             val list = mutableListOf<SecretNote>()
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
@@ -445,56 +510,74 @@ class VaultRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveNote(note: SecretNote, isDecoy: Boolean) = withContext(Dispatchers.IO) {
-        val current = getNotes(isDecoy).toMutableList()
+    private fun defaultDecoyNotes(): List<SecretNote> = listOf(
+        SecretNote(
+            id = "decoy-note-1",
+            title = "Grocery List",
+            content = "- Milk & Eggs\n- Fresh Vegetables\n- Whole wheat bread\n- Green tea",
+            category = "Personal",
+            isDecoy = true
+        ),
+        SecretNote(
+            id = "decoy-note-2",
+            title = "Team Meeting Notes",
+            content = "Discuss sprint roadmap, update design tickets, follow up on API endpoints.",
+            category = "General",
+            isDecoy = true
+        )
+    )
+
+    private fun writeNotes(notes: List<SecretNote>, isDecoy: Boolean, key: SecretKey?) {
+        val array = JSONArray()
+        for (n in notes) {
+            val obj = JSONObject().apply {
+                put("id", n.id)
+                put("title", n.title)
+                put("content", n.content)
+                put("category", n.category)
+                put("dateCreatedMs", n.dateCreatedMs)
+                put("dateModifiedMs", n.dateModifiedMs)
+                put("isPinned", n.isPinned)
+                put("isDecoy", n.isDecoy)
+            }
+            array.put(obj)
+        }
+        val jsonBytes = array.toString().toByteArray(Charsets.UTF_8)
+        if (key != null) {
+            val encrypted = CryptoEngine.encryptBytes(jsonBytes, key)
+            getEncryptedNotesFile(isDecoy).writeBytes(encrypted)
+            val legacy = getLegacyNotesFile(isDecoy)
+            if (legacy.exists()) shredAndDeleteFile(legacy)
+        } else {
+            getLegacyNotesFile(isDecoy).writeBytes(jsonBytes)
+        }
+    }
+
+    suspend fun saveNote(note: SecretNote, isDecoy: Boolean, key: SecretKey? = null) = withContext(Dispatchers.IO) {
+        val current = getNotes(isDecoy, key).toMutableList()
         val index = current.indexOfFirst { it.id == note.id }
         if (index != -1) {
             current[index] = note.copy(dateModifiedMs = System.currentTimeMillis())
         } else {
             current.add(0, note)
         }
-
-        val array = JSONArray()
-        for (n in current) {
-            val obj = JSONObject().apply {
-                put("id", n.id)
-                put("title", n.title)
-                put("content", n.content)
-                put("category", n.category)
-                put("dateCreatedMs", n.dateCreatedMs)
-                put("dateModifiedMs", n.dateModifiedMs)
-                put("isPinned", n.isPinned)
-                put("isDecoy", n.isDecoy)
-            }
-            array.put(obj)
-        }
-        getNotesFile(isDecoy).writeText(array.toString())
+        writeNotes(current, isDecoy, key)
     }
 
-    suspend fun deleteNote(id: String, isDecoy: Boolean) = withContext(Dispatchers.IO) {
-        val current = getNotes(isDecoy).filterNot { it.id == id }
-        val array = JSONArray()
-        for (n in current) {
-            val obj = JSONObject().apply {
-                put("id", n.id)
-                put("title", n.title)
-                put("content", n.content)
-                put("category", n.category)
-                put("dateCreatedMs", n.dateCreatedMs)
-                put("dateModifiedMs", n.dateModifiedMs)
-                put("isPinned", n.isPinned)
-                put("isDecoy", n.isDecoy)
-            }
-            array.put(obj)
-        }
-        getNotesFile(isDecoy).writeText(array.toString())
+    suspend fun deleteNote(id: String, isDecoy: Boolean, key: SecretKey? = null) = withContext(Dispatchers.IO) {
+        val current = getNotes(isDecoy, key).filterNot { it.id == id }
+        writeNotes(current, isDecoy, key)
     }
 
     // ================= Stats =================
 
-    suspend fun getStats(isDecoy: Boolean): VaultStats = withContext(Dispatchers.IO) {
+    suspend fun getStats(
+        isDecoy: Boolean,
+        key: SecretKey? = null,
+        lockedAppsCount: Int = 0
+    ): VaultStats = withContext(Dispatchers.IO) {
         val items = getItems(isDecoy)
-        val notes = getNotes(isDecoy)
+        val notes = getNotes(isDecoy, key)
 
         val active = items.filterNot { it.isInTrash }
         val photos = active.count { it.vaultType == VaultType.PHOTO }
@@ -511,12 +594,8 @@ class VaultRepository(private val context: Context) {
             docsCount = docs,
             notesCount = notes.size,
             trashCount = trash,
-            lockedAppsCount = 0,
+            lockedAppsCount = lockedAppsCount,
             totalBytes = totalBytes
         )
-    }
-
-    private fun populateDefaultDecoy(isDecoy: Boolean) {
-        // Will be populated when decoy mode is invoked
     }
 }

@@ -1,9 +1,10 @@
 package com.example.secretvault.ui.calculator
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,20 +16,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -45,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,12 +55,13 @@ import com.example.secretvault.theme.CalcKeyNumber
 import com.example.secretvault.theme.CalcKeyOperator
 import com.example.secretvault.theme.VaultBorder
 import com.example.secretvault.theme.VaultEmerald
-import com.example.secretvault.theme.VaultRed
 import com.example.secretvault.theme.VaultSurface
 import com.example.secretvault.theme.VaultTextMuted
 import com.example.secretvault.theme.VaultTextPrimary
 import com.example.secretvault.theme.VaultTextSecondary
+import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CalculatorDisguiseScreen(
     securityManager: SecurityManager,
@@ -75,6 +73,11 @@ fun CalculatorDisguiseScreen(
     var tempPin by remember { mutableStateOf("") }
     var enteredDigitSequence by remember { mutableStateOf("") }
 
+    // Setup Security Question Dialog
+    var showSecuritySetupDialog by remember { mutableStateOf(false) }
+    var setupQuestion by remember { mutableStateOf("What is your secret recovery word?") }
+    var setupAnswer by remember { mutableStateOf("") }
+
     // Calculator State
     var displayInput by remember { mutableStateOf("0") }
     var equationDisplay by remember { mutableStateOf("") }
@@ -82,19 +85,20 @@ fun CalculatorDisguiseScreen(
     var firstOperand by remember { mutableStateOf<Double?>(null) }
     var pendingOperator by remember { mutableStateOf<String?>(null) }
 
-    // Recovery Dialog
+    // Recovery Dialog (discreetly triggered via long-press on "Calculator" title)
     var showRecoveryDialog by remember { mutableStateOf(false) }
     var recoveryAnswerInput by remember { mutableStateOf("") }
     var recoveryNewPinInput by remember { mutableStateOf("") }
 
     fun handleEqualPress() {
         val entered = if (enteredDigitSequence.isNotEmpty()) enteredDigitSequence else currentNumber.ifEmpty { displayInput }
+        val isPurePinAttempt = firstOperand == null && pendingOperator == null && entered.length in 4..8 && entered.all { it.isDigit() }
         enteredDigitSequence = ""
 
-        // If in setup mode, handle PIN creation via keypad
+        // Setup mode: PIN creation via keypad
         if (isSetupMode) {
             if (setupStep == 1) {
-                if (entered.length >= 4 && entered.all { it.isDigit() }) {
+                if (entered.length in 4..8 && entered.all { it.isDigit() }) {
                     tempPin = entered
                     setupStep = 2
                     displayInput = "0"
@@ -102,15 +106,12 @@ fun CalculatorDisguiseScreen(
                     equationDisplay = "Confirm PIN & Press ="
                     Toast.makeText(context, "Re-enter PIN and press =", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(context, "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "PIN must be 4 to 8 digits", Toast.LENGTH_SHORT).show()
                 }
                 return
             } else if (setupStep == 2) {
                 if (entered == tempPin) {
-                    securityManager.setupMasterPin(tempPin, "What is your secret word?", "secret")
-                    isSetupMode = false
-                    Toast.makeText(context, "Vault Armed! Enter $tempPin= anytime.", Toast.LENGTH_LONG).show()
-                    onVaultUnlocked(VaultMode.MASTER)
+                    showSecuritySetupDialog = true
                 } else {
                     Toast.makeText(context, "PINs did not match! Try again.", Toast.LENGTH_SHORT).show()
                     setupStep = 1
@@ -122,16 +123,21 @@ fun CalculatorDisguiseScreen(
             }
         }
 
-        // Normal mode: First check secret unlock PIN
-        val mode = securityManager.verifyPin(entered)
-        if (mode != VaultMode.LOCKED) {
-            onVaultUnlocked(mode)
-            return
-        } else if (securityManager.getFailedAttempts() >= 3) {
-            Toast.makeText(context, "Incorrect PIN attempt recorded!", Toast.LENGTH_SHORT).show()
+        // Normal mode: Check secret unlock PIN only when it's a pure 4-8 digit entry (not an arithmetic equation)
+        if (isPurePinAttempt) {
+            val mode = securityManager.verifyPin(entered)
+            if (mode != VaultMode.LOCKED) {
+                displayInput = "0"
+                currentNumber = ""
+                equationDisplay = ""
+                onVaultUnlocked(mode)
+                return
+            } else if (securityManager.getFailedAttempts() >= 3) {
+                Toast.makeText(context, "Incorrect PIN attempt recorded!", Toast.LENGTH_SHORT).show()
+            }
         }
 
-        // Otherwise perform normal mathematical computation
+        // Perform normal mathematical computation
         if (firstOperand != null && pendingOperator != null && currentNumber.isNotEmpty()) {
             val second = currentNumber.toDoubleOrNull() ?: 0.0
             val res = when (pendingOperator) {
@@ -144,9 +150,9 @@ fun CalculatorDisguiseScreen(
             }
 
             equationDisplay = "${firstOperand?.let { formatNum(it) }} $pendingOperator ${formatNum(second)} ="
-            val formattedResult = if (res.isNaN()) "Error" else formatNum(res)
+            val formattedResult = if (res.isNaN() || res.isInfinite()) "Error" else formatNum(res)
             displayInput = formattedResult
-            currentNumber = formattedResult
+            currentNumber = if (formattedResult == "Error") "" else formattedResult
             firstOperand = null
             pendingOperator = null
         }
@@ -165,9 +171,10 @@ fun CalculatorDisguiseScreen(
                 }
             }
             "." -> {
+                enteredDigitSequence = ""
                 if (!currentNumber.contains(".")) {
                     val next = if (currentNumber.isEmpty()) "0." else "$currentNumber."
-                    displayInput = if (displayInput == "0") "0." else displayInput + "."
+                    displayInput = if (displayInput == "0" || displayInput == "Error") "0." else displayInput + "."
                     currentNumber = next
                 }
             }
@@ -191,11 +198,12 @@ fun CalculatorDisguiseScreen(
                 }
             }
             "±" -> {
+                enteredDigitSequence = ""
                 if (currentNumber.isNotEmpty() && currentNumber != "0") {
-                    if (currentNumber.startsWith("-")) {
-                        currentNumber = currentNumber.removePrefix("-")
+                    currentNumber = if (currentNumber.startsWith("-")) {
+                        currentNumber.removePrefix("-")
                     } else {
-                        currentNumber = "-$currentNumber"
+                        "-$currentNumber"
                     }
                     displayInput = currentNumber
                 }
@@ -226,7 +234,7 @@ fun CalculatorDisguiseScreen(
             .background(CalcBg)
             .padding(16.dp)
     ) {
-        // Top Bar
+        // Top Bar: Stealthy "Calculator" title; long-press opens PIN recovery discreetly
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -238,21 +246,18 @@ fun CalculatorDisguiseScreen(
                 text = if (isSetupMode) "Calculator Setup" else "Calculator",
                 color = if (isSetupMode) VaultEmerald else VaultTextMuted,
                 fontSize = 16.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.combinedClickable(
+                    onClick = {},
+                    onLongClick = {
+                        if (!isSetupMode) {
+                            recoveryAnswerInput = ""
+                            recoveryNewPinInput = ""
+                            showRecoveryDialog = true
+                        }
+                    }
+                )
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { showRecoveryDialog = true }) {
-                    Text("Help / PIN", color = VaultEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-                IconButton(onClick = { showRecoveryDialog = true }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                        contentDescription = "Forgot PIN",
-                        tint = VaultEmerald,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
         }
 
         // Setup Guidance Banner if in setup
@@ -382,7 +387,80 @@ fun CalculatorDisguiseScreen(
         Spacer(modifier = Modifier.height(16.dp))
     }
 
-    // Forgot / Recovery Dialog
+    // Security Question Setup Dialog (on first-time PIN setup)
+    if (showSecuritySetupDialog) {
+        AlertDialog(
+            onDismissRequest = { },
+            containerColor = VaultSurface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Security, contentDescription = null, tint = VaultEmerald)
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Set Recovery Question", color = VaultTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column {
+                    Text(
+                        text = "Used to recover your vault if you forget your PIN. Tip: Long-press the 'Calculator' title anytime to open recovery.",
+                        color = VaultTextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = setupQuestion,
+                        onValueChange = { setupQuestion = it },
+                        label = { Text("Security Question") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VaultEmerald,
+                            unfocusedBorderColor = VaultBorder,
+                            focusedTextColor = VaultTextPrimary,
+                            unfocusedTextColor = VaultTextPrimary
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = setupAnswer,
+                        onValueChange = { setupAnswer = it },
+                        label = { Text("Recovery Answer") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VaultEmerald,
+                            unfocusedBorderColor = VaultBorder,
+                            focusedTextColor = VaultTextPrimary,
+                            unfocusedTextColor = VaultTextPrimary
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (setupQuestion.isBlank() || setupAnswer.trim().length < 2) {
+                            Toast.makeText(context, "Please enter a valid question and answer", Toast.LENGTH_SHORT).show()
+                        } else {
+                            securityManager.setupMasterPin(tempPin, setupQuestion, setupAnswer)
+                            showSecuritySetupDialog = false
+                            isSetupMode = false
+                            displayInput = "0"
+                            currentNumber = ""
+                            equationDisplay = ""
+                            Toast.makeText(context, "Vault Armed! Enter your PIN + '=' anytime.", Toast.LENGTH_LONG).show()
+                            onVaultUnlocked(VaultMode.MASTER)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald)
+                ) {
+                    Text("Arm Vault", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    // Discreet PIN Recovery Dialog (no default credentials exposed)
     if (showRecoveryDialog) {
         AlertDialog(
             onDismissRequest = { showRecoveryDialog = false },
@@ -391,73 +469,31 @@ fun CalculatorDisguiseScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Lock, contentDescription = null, tint = VaultEmerald)
                     Spacer(modifier = Modifier.size(8.dp))
-                    Text("Vault Access & Recovery", color = VaultTextPrimary, fontSize = 18.sp)
+                    Text("PIN Recovery", color = VaultTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
             },
             text = {
                 Column {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = VaultEmerald.copy(alpha = 0.12f))
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = "💡 Unlock Secret Vault",
-                                color = VaultEmerald,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Default Master PIN: 1234\nType 1234 on the keypad and press '=' to enter.",
-                                color = VaultTextPrimary,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Button(
-                        onClick = {
-                            val mode = securityManager.verifyPin("1234")
-                            if (mode != VaultMode.LOCKED) {
-                                showRecoveryDialog = false
-                                Toast.makeText(context, "Master Vault Unlocked (PIN: 1234)", Toast.LENGTH_SHORT).show()
-                                onVaultUnlocked(mode)
-                            } else {
-                                Toast.makeText(context, "PIN 1234 changed. Use security question below.", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald)
-                    ) {
-                        Text("Quick Unlock Vault (1234)", color = Color.Black, fontWeight = FontWeight.Bold)
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "Reset PIN via Security Question:",
+                        text = "Answer your security question to reset your Master PIN:",
                         color = VaultTextSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = securityManager.getSecurityQuestion().ifEmpty { "Security Question" },
                         color = VaultEmerald,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = recoveryAnswerInput,
                         onValueChange = { recoveryAnswerInput = it },
-                        label = { Text("Answer (Default: secret)") },
+                        label = { Text("Security Answer") },
                         singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = VaultEmerald,
                             unfocusedBorderColor = VaultBorder,
@@ -469,8 +505,10 @@ fun CalculatorDisguiseScreen(
                     OutlinedTextField(
                         value = recoveryNewPinInput,
                         onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 8) recoveryNewPinInput = it },
-                        label = { Text("New PIN (e.g. 1234)") },
+                        label = { Text("New PIN (4-8 digits)") },
+                        visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = VaultEmerald,
                             unfocusedBorderColor = VaultBorder,
@@ -495,7 +533,7 @@ fun CalculatorDisguiseScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald)
                 ) {
-                    Text("Reset PIN", color = Color.Black)
+                    Text("Reset PIN", color = Color.Black, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -511,6 +549,6 @@ private fun formatNum(num: Double): String {
     return if (num % 1.0 == 0.0) {
         num.toLong().toString()
     } else {
-        "%.6f".format(num).trimEnd('0').trimEnd('.')
+        "%.6f".format(Locale.US, num).trimEnd('0').trimEnd('.')
     }
 }

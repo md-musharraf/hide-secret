@@ -1,5 +1,6 @@
 package com.example.secretvault.security
 
+import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -7,6 +8,7 @@ import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
 import javax.crypto.CipherOutputStream
+import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -37,18 +39,51 @@ object CryptoEngine {
         return iv
     }
 
-    fun deriveKey(pin: String, salt: ByteArray): SecretKey {
-        val spec = PBEKeySpec(pin.toCharArray(), salt, PBKDF2_ITERATIONS, KEY_LENGTH)
-        val factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
-        val keyBytes = factory.generateSecret(spec).encoded
-        return SecretKeySpec(keyBytes, ALGORITHM)
+    fun generateRandomKey(): SecretKey {
+        val keyGen = KeyGenerator.getInstance(ALGORITHM)
+        keyGen.init(KEY_LENGTH, secureRandom)
+        return keyGen.generateKey()
     }
 
+    fun deriveKey(pin: String, salt: ByteArray): SecretKey {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, PBKDF2_ITERATIONS, KEY_LENGTH)
+        return try {
+            val factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
+            val keyBytes = factory.generateSecret(spec).encoded
+            SecretKeySpec(keyBytes, ALGORITHM)
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    fun wrapKey(dataKey: SecretKey, wrappingKey: SecretKey): ByteArray {
+        return encryptBytes(dataKey.encoded, wrappingKey)
+    }
+
+    fun unwrapKey(wrappedKey: ByteArray, wrappingKey: SecretKey): SecretKey {
+        val rawKey = decryptBytes(wrappedKey, wrappingKey)
+        return SecretKeySpec(rawKey, ALGORITHM)
+    }
+
+    /**
+     * Derives a slow PBKDF2-HMAC-SHA256 verifier hash for PIN/answer verification.
+     */
     fun hashPin(pin: String, salt: ByteArray): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        md.update(salt)
-        val digest = md.digest(pin.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        val spec = PBEKeySpec(pin.toCharArray(), salt, PBKDF2_ITERATIONS, KEY_LENGTH)
+        return try {
+            val factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
+            val digest = factory.generateSecret(spec).encoded
+            digest.joinToString("") { "%02x".format(it) }
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    fun constantTimeEquals(a: String, b: String): Boolean {
+        return MessageDigest.isEqual(
+            a.toByteArray(Charsets.UTF_8),
+            b.toByteArray(Charsets.UTF_8)
+        )
     }
 
     fun encryptBytes(data: ByteArray, secretKey: SecretKey): ByteArray {
@@ -70,10 +105,10 @@ object CryptoEngine {
     fun decryptBytes(encryptedData: ByteArray, secretKey: SecretKey): ByteArray {
         val magicBytes = MAGIC_HEADER.toByteArray(Charsets.UTF_8)
         val headerLen = magicBytes.size + GCM_IV_LENGTH
-        require(encryptedData.size >= headerLen) { "Encrypted data is too short or invalid" }
+        require(encryptedData.size >= GCM_IV_LENGTH) { "Encrypted data is too short or invalid" }
 
-        // Verify magic header if present
-        val hasMagic = (0 until magicBytes.size).all { encryptedData[it] == magicBytes[it] }
+        val hasMagic = encryptedData.size >= headerLen &&
+            (0 until magicBytes.size).all { encryptedData[it] == magicBytes[it] }
         val ivOffset = if (hasMagic) magicBytes.size else 0
         val actualHeaderLen = if (hasMagic) headerLen else GCM_IV_LENGTH
 
@@ -113,21 +148,18 @@ object CryptoEngine {
     fun decryptStream(inputStream: InputStream, outputStream: OutputStream, secretKey: SecretKey) {
         val magicBytes = MAGIC_HEADER.toByteArray(Charsets.UTF_8)
         val header = ByteArray(magicBytes.size)
-        val readHeader = inputStream.read(header)
-        val isMagic = readHeader == magicBytes.size && header.contentEquals(magicBytes)
+        val readHeader = readUpTo(inputStream, header, 0, magicBytes.size)
+        require(readHeader > 0) { "Encrypted stream is empty or invalid" }
 
+        val isMagic = readHeader == magicBytes.size && header.contentEquals(magicBytes)
         val iv = ByteArray(GCM_IV_LENGTH)
         if (isMagic) {
-            val ivRead = inputStream.read(iv)
-            require(ivRead == GCM_IV_LENGTH) { "Invalid IV in encrypted stream" }
+            readFully(inputStream, iv, 0, GCM_IV_LENGTH)
         } else {
             // First bytes were the IV if no magic header
             System.arraycopy(header, 0, iv, 0, readHeader)
             if (readHeader < GCM_IV_LENGTH) {
-                val remaining = GCM_IV_LENGTH - readHeader
-                val rest = ByteArray(remaining)
-                inputStream.read(rest)
-                System.arraycopy(rest, 0, iv, readHeader, remaining)
+                readFully(inputStream, iv, readHeader, GCM_IV_LENGTH - readHeader)
             }
         }
 
@@ -142,6 +174,23 @@ object CryptoEngine {
                 outputStream.write(buffer, 0, bytesRead)
             }
             outputStream.flush()
+        }
+    }
+
+    private fun readUpTo(input: InputStream, buffer: ByteArray, offset: Int, length: Int): Int {
+        var total = 0
+        while (total < length) {
+            val read = input.read(buffer, offset + total, length - total)
+            if (read == -1) break
+            total += read
+        }
+        return total
+    }
+
+    private fun readFully(input: InputStream, buffer: ByteArray, offset: Int, length: Int) {
+        val read = readUpTo(input, buffer, offset, length)
+        if (read < length) {
+            throw EOFException("Unexpected end of encrypted stream while reading IV")
         }
     }
 }

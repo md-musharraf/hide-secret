@@ -1,5 +1,7 @@
 package com.example.secretvault.ui.settings
 
+import android.app.Activity
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -234,9 +236,18 @@ fun SecuritySettingsScreen(
                     icon = Icons.Default.NoPhotography,
                     iconColor = VaultEmerald,
                     checked = screenshotBlock,
-                    onCheckedChange = {
-                        screenshotBlock = it
-                        securityManager.isScreenshotBlocked = it
+                    onCheckedChange = { enabled ->
+                        screenshotBlock = enabled
+                        securityManager.isScreenshotBlocked = enabled
+                        val window = (context as? Activity)?.window
+                        if (enabled) {
+                            window?.setFlags(
+                                WindowManager.LayoutParams.FLAG_SECURE,
+                                WindowManager.LayoutParams.FLAG_SECURE
+                            )
+                        } else {
+                            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        }
                     }
                 )
             }
@@ -306,16 +317,16 @@ fun SecuritySettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newMasterPin.length >= 4 && newMasterPin == confirmMasterPin) {
-                            securityManager.setupMasterPin(
-                                newMasterPin,
-                                securityManager.getSecurityQuestion(),
-                                "default"
-                            )
+                        if (newMasterPin.length in 4..8 && newMasterPin == confirmMasterPin) {
+                            val changed = securityManager.changeMasterPin(newMasterPin)
                             showChangeMasterPinDialog = false
-                            Toast.makeText(context, "Master PIN changed successfully!", Toast.LENGTH_SHORT).show()
+                            if (changed) {
+                                Toast.makeText(context, "Master PIN updated! All encrypted files preserved.", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Unlock with Master PIN first to change it", Toast.LENGTH_SHORT).show()
+                            }
                         } else {
-                            Toast.makeText(context, "PINs must match and be at least 4 digits", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "PINs must match and be 4-8 digits", Toast.LENGTH_SHORT).show()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = VaultEmerald)
@@ -364,12 +375,15 @@ fun SecuritySettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newDecoyPin.length >= 4) {
-                            securityManager.setupDecoyPin(newDecoyPin)
-                            showDecoyPinDialog = false
-                            Toast.makeText(context, "Decoy PIN set! Enter $newDecoyPin= to open decoy.", Toast.LENGTH_LONG).show()
+                        if (newDecoyPin.length in 4..8) {
+                            if (securityManager.setupDecoyPin(newDecoyPin)) {
+                                showDecoyPinDialog = false
+                                Toast.makeText(context, "Decoy PIN set! Enter $newDecoyPin= to open decoy.", Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(context, "Decoy PIN cannot be the same as Master PIN", Toast.LENGTH_SHORT).show()
+                            }
                         } else {
-                            Toast.makeText(context, "Decoy PIN must be at least 4 digits", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Decoy PIN must be 4-8 digits", Toast.LENGTH_SHORT).show()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = VaultAmber)
@@ -378,8 +392,19 @@ fun SecuritySettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDecoyPinDialog = false }) {
-                    Text("Cancel", color = VaultTextSecondary)
+                Row {
+                    if (securityManager.hasDecoyPin()) {
+                        TextButton(onClick = {
+                            securityManager.removeDecoyPin()
+                            showDecoyPinDialog = false
+                            Toast.makeText(context, "Decoy PIN removed", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text("Disable", color = VaultRed)
+                        }
+                    }
+                    TextButton(onClick = { showDecoyPinDialog = false }) {
+                        Text("Cancel", color = VaultTextSecondary)
+                    }
                 }
             }
         )

@@ -99,6 +99,7 @@ fun SecretNotesScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isDecoy = vaultMode == VaultMode.DECOY
+    val key = securityManager.activeSecretKey
 
     var notesList by remember { mutableStateOf<List<SecretNote>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
@@ -116,7 +117,7 @@ fun SecretNotesScreen(
     fun refreshNotes() {
         scope.launch {
             isLoading = true
-            notesList = repository.getNotes(isDecoy)
+            notesList = repository.getNotes(isDecoy, key)
             isLoading = false
         }
     }
@@ -149,7 +150,7 @@ fun SecretNotesScreen(
                 isPinned = true,
                 isDecoy = isDecoy
             )
-            repository.saveNote(sample, isDecoy)
+            repository.saveNote(sample, isDecoy, key)
             refreshNotes()
             Toast.makeText(context, "Encrypted sample note created!", Toast.LENGTH_SHORT).show()
         }
@@ -279,7 +280,7 @@ fun SecretNotesScreen(
                                 },
                                 onDelete = {
                                     scope.launch {
-                                        repository.deleteNote(note.id, isDecoy)
+                                        repository.deleteNote(note.id, isDecoy, key)
                                         refreshNotes()
                                         Toast.makeText(context, "Note deleted", Toast.LENGTH_SHORT).show()
                                     }
@@ -388,7 +389,7 @@ fun SecretNotesScreen(
                                 isDecoy = isDecoy
                             )
                             scope.launch {
-                                repository.saveNote(note, isDecoy)
+                                repository.saveNote(note, isDecoy, key)
                                 refreshNotes()
                                 showEditorDialog = false
                                 Toast.makeText(context, "Note encrypted & saved", Toast.LENGTH_SHORT).show()

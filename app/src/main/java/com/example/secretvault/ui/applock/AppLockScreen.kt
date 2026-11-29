@@ -460,16 +460,40 @@ fun AppLockItemRow(
                 }
             }
 
-            Switch(
-                checked = app.isLocked,
-                onCheckedChange = onToggleLock,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
-                    checkedTrackColor = VaultAmber,
-                    uncheckedThumbColor = VaultTextMuted,
-                    uncheckedTrackColor = VaultCardBackground
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (app.isLocked) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (app.fakeCrashEnabled) VaultAmber.copy(alpha = 0.2f)
+                                else VaultCardBackground
+                            )
+                            .clickable { onToggleFakeCrash(!app.fakeCrashEnabled) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (app.fakeCrashEnabled) "Fake Crash" else "PIN Lock",
+                            color = if (app.fakeCrashEnabled) VaultAmber else VaultTextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Switch(
+                    checked = app.isLocked,
+                    onCheckedChange = onToggleLock,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = VaultAmber,
+                        uncheckedThumbColor = VaultTextMuted,
+                        uncheckedTrackColor = VaultCardBackground
+                    )
                 )
-            )
+            }
         }
     }
 }

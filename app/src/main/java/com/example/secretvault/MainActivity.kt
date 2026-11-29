@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (securityManager.isFlipToLockEnabled && z < -7.5f) {
             if (securityManager.currentMode != com.example.secretvault.model.VaultMode.LOCKED) {
                 securityManager.lockVault()
+                lifecycleScope.launch { repository.clearDecryptedTempFiles() }
             }
         }
 
@@ -109,8 +110,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             val delta = currentAcceleration - lastAcceleration
             shakeAcceleration = shakeAcceleration * 0.9f + delta
             if (shakeAcceleration > 14f) {
+                shakeAcceleration = 0f
                 if (securityManager.currentMode != com.example.secretvault.model.VaultMode.LOCKED) {
                     securityManager.lockVault()
+                    lifecycleScope.launch { repository.clearDecryptedTempFiles() }
                 }
             }
         }

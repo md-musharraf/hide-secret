@@ -9,13 +9,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import com.example.secretvault.data.VaultRepository
 import com.example.secretvault.model.VaultMode
 import com.example.secretvault.security.SecurityManager
@@ -47,7 +46,7 @@ fun MainNavigation(
     securityManager: SecurityManager,
     repository: VaultRepository
 ) {
-    var vaultMode by remember { mutableStateOf(securityManager.currentMode) }
+    val vaultMode by securityManager.vaultModeFlow.collectAsState()
     val screenStack = remember { mutableStateListOf<VaultScreen>(VaultScreen.Calculator) }
     val currentScreen = screenStack.lastOrNull() ?: VaultScreen.Calculator
 
@@ -63,9 +62,16 @@ fun MainNavigation(
 
     fun lockVault() {
         securityManager.lockVault()
-        vaultMode = VaultMode.LOCKED
         screenStack.clear()
         screenStack.add(VaultScreen.Calculator)
+    }
+
+    // Automatically return to Calculator if locked externally (e.g. Flip/Shake panic lock)
+    LaunchedEffect(vaultMode) {
+        if (vaultMode == VaultMode.LOCKED && screenStack.lastOrNull() != VaultScreen.Calculator) {
+            screenStack.clear()
+            screenStack.add(VaultScreen.Calculator)
+        }
     }
 
     BackHandler(enabled = screenStack.size > 1 || currentScreen != VaultScreen.Calculator) {
@@ -94,8 +100,7 @@ fun MainNavigation(
                 is VaultScreen.Calculator -> {
                     CalculatorDisguiseScreen(
                         securityManager = securityManager,
-                        onVaultUnlocked = { mode ->
-                            vaultMode = mode
+                        onVaultUnlocked = { _ ->
                             screenStack.clear()
                             screenStack.add(VaultScreen.Dashboard)
                         }
