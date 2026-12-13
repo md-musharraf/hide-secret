@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var lastAcceleration = 0f
     private var currentAcceleration = 0f
     private var shakeAcceleration = 0f
+    private var backgroundTimestampMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,8 +81,30 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         sensorManager?.unregisterListener(this)
     }
 
+    override fun onStart() {
+        super.onStart()
+        val timeoutSec = securityManager.autoLockTimeoutSeconds
+        if (backgroundTimestampMs > 0L && timeoutSec >= 0 &&
+            securityManager.currentMode != com.example.secretvault.model.VaultMode.LOCKED
+        ) {
+            val elapsedMs = System.currentTimeMillis() - backgroundTimestampMs
+            if (elapsedMs >= timeoutSec * 1000L) {
+                securityManager.lockVault()
+            }
+        }
+        backgroundTimestampMs = 0L
+    }
+
     override fun onStop() {
         super.onStop()
+        if (!isChangingConfigurations) {
+            backgroundTimestampMs = System.currentTimeMillis()
+            if (securityManager.autoLockTimeoutSeconds == 0 &&
+                securityManager.currentMode != com.example.secretvault.model.VaultMode.LOCKED
+            ) {
+                securityManager.lockVault()
+            }
+        }
         // Clear any lingering decrypted temp media files
         lifecycleScope.launch {
             repository.clearDecryptedTempFiles()

@@ -44,6 +44,7 @@ class SecurityManager(private val context: Context) {
         private const val KEY_SHAKE_TO_LOCK = "pref_shake_lock"
         private const val KEY_SCREENSHOT_BLOCK = "pref_screenshot_block"
         private const val KEY_INTRUDER_CAPTURE = "pref_intruder_capture"
+        private const val KEY_AUTO_LOCK_SECONDS = "pref_auto_lock_seconds"
 
         @Volatile
         private var INSTANCE: SecurityManager? = null
@@ -409,4 +410,12 @@ class SecurityManager(private val context: Context) {
     var isIntruderCaptureEnabled: Boolean
         get() = prefs.getBoolean(KEY_INTRUDER_CAPTURE, true)
         set(value) = prefs.edit().putBoolean(KEY_INTRUDER_CAPTURE, value).apply()
+
+    /**
+     * Background auto-lock timeout in seconds.
+     * 0 = lock immediately on background, -1 = disabled, >0 = lock after N seconds in background.
+     */
+    var autoLockTimeoutSeconds: Int
+        get() = prefs.getInt(KEY_AUTO_LOCK_SECONDS, 30)
+        set(value) = prefs.edit().putInt(KEY_AUTO_LOCK_SECONDS, value).apply()
 }

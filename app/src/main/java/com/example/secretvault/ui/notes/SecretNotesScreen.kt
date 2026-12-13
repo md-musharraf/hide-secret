@@ -28,9 +28,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NoteAlt
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,6 +86,7 @@ import com.example.secretvault.ui.common.VaultEmptyState
 import com.example.secretvault.ui.common.VaultSearchField
 import com.example.secretvault.ui.common.VaultTopAppBar
 import kotlinx.coroutines.launch
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -105,6 +109,7 @@ fun SecretNotesScreen(
     var isLoading by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
+    var hidePreviews by remember { mutableStateOf(true) }
 
     // Editor State
     var showEditorDialog by remember { mutableStateOf(false) }
@@ -164,6 +169,13 @@ fun SecretNotesScreen(
                 accentColor = VaultPurple,
                 onNavigateBack = onNavigateBack,
                 actions = {
+                    IconButton(onClick = { hidePreviews = !hidePreviews }) {
+                        Icon(
+                            imageVector = if (hidePreviews) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (hidePreviews) "Show previews" else "Hide previews",
+                            tint = VaultPurple
+                        )
+                    }
                     TextButton(onClick = { addSampleNote() }) {
                         Text("+ Sample", color = VaultPurple, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
@@ -265,6 +277,7 @@ fun SecretNotesScreen(
                         items(filteredNotes, key = { it.id }) { note ->
                             NoteCardItem(
                                 note = note,
+                                hidePreview = hidePreviews,
                                 onClick = {
                                     editingNote = note
                                     editTitle = note.title
@@ -374,6 +387,23 @@ fun SecretNotesScreen(
                             unfocusedTextColor = VaultTextPrimary
                         )
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val generated = generateStrongPassword(16)
+                                editContent = if (editContent.isBlank()) generated else "$editContent\n$generated"
+                                Toast.makeText(context, "Strong 16-char password inserted", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Icon(Icons.Default.Key, contentDescription = null, tint = VaultPurple, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Generate Password", color = VaultPurple, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -415,6 +445,7 @@ fun SecretNotesScreen(
 @Composable
 fun NoteCardItem(
     note: SecretNote,
+    hidePreview: Boolean = false,
     onClick: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit
@@ -475,8 +506,8 @@ fun NoteCardItem(
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = note.content,
-                color = VaultTextSecondary,
+                text = if (hidePreview) "••••••••••••••••••••" else note.content,
+                color = if (hidePreview) VaultTextMuted else VaultTextSecondary,
                 fontSize = 13.sp,
                 maxLines = 2
             )
@@ -505,4 +536,25 @@ fun NoteCardItem(
             }
         }
     }
+}
+
+private fun generateStrongPassword(length: Int = 16): String {
+    val upper = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    val lower = "abcdefghijkmnopqrstuvwxyz"
+    val digits = "23456789"
+    val symbols = "!@#\$%^&*_-+="
+    val all = upper + lower + digits + symbols
+    val random = SecureRandom()
+
+    val chars = mutableListOf(
+        upper[random.nextInt(upper.length)],
+        lower[random.nextInt(lower.length)],
+        digits[random.nextInt(digits.length)],
+        symbols[random.nextInt(symbols.length)]
+    )
+    while (chars.size < length) {
+        chars.add(all[random.nextInt(all.length)])
+    }
+    chars.shuffle(random)
+    return chars.joinToString("")
 }

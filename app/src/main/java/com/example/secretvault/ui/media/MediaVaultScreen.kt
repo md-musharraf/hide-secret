@@ -45,6 +45,8 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -92,6 +94,7 @@ import com.example.secretvault.theme.VaultTextMuted
 import com.example.secretvault.theme.VaultTextPrimary
 import com.example.secretvault.theme.VaultTextSecondary
 import com.example.secretvault.ui.common.VaultEmptyState
+import com.example.secretvault.ui.common.VaultSearchField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,9 +115,21 @@ fun MediaVaultScreen(
 
     var mediaItems by remember { mutableStateOf<List<VaultItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf("All") }
     var selectedItemForViewer by remember { mutableStateOf<VaultItem?>(null) }
     val selectedItemIds = remember { mutableStateMapOf<String, Boolean>() }
     val isMultiSelectMode = selectedItemIds.any { it.value }
+
+    val filteredMedia = mediaItems.filter { item ->
+        val matchesType = when (selectedFilter) {
+            "Photos" -> item.vaultType == VaultType.PHOTO
+            "Videos" -> item.vaultType == VaultType.VIDEO
+            else -> true
+        }
+        val matchesSearch = searchQuery.isBlank() || item.name.contains(searchQuery, ignoreCase = true)
+        matchesType && matchesSearch
+    }
 
     fun refreshList() {
         scope.launch {
@@ -288,6 +303,16 @@ fun MediaVaultScreen(
                     },
                     actions = {
                         if (isMultiSelectMode) {
+                            TextButton(onClick = {
+                                val allSelected = filteredMedia.all { selectedItemIds[it.id] == true }
+                                if (allSelected) {
+                                    selectedItemIds.clear()
+                                } else {
+                                    filteredMedia.forEach { selectedItemIds[it.id] = true }
+                                }
+                            }) {
+                                Text("Select All", color = VaultEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                             IconButton(onClick = {
                                 scope.launch {
                                     val toDelete = mediaItems.filter { selectedItemIds[it.id] == true }
@@ -322,35 +347,74 @@ fun MediaVaultScreen(
             },
             containerColor = VaultBackground
         ) { innerPadding ->
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.align(Alignment.Center),
-                        color = VaultEmerald
+                if (mediaItems.isNotEmpty()) {
+                    VaultSearchField(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        placeholder = "Search photos or videos...",
+                        accentColor = VaultEmerald,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                     )
-                } else if (mediaItems.isEmpty()) {
-                    VaultEmptyState(
-                        icon = Icons.Default.PhotoLibrary,
-                        title = "No Hidden Photos or Videos",
-                        description = "Tap '+' to encrypt & hide your private photos or videos with AES-256 military security.",
-                        actionButtonText = "Import Photos / Videos",
-                        onActionClick = { openMediaPicker() },
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
+                    Row(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(mediaItems, key = { it.id }) { item ->
+                        listOf("All", "Photos", "Videos").forEach { filter ->
+                            FilterChip(
+                                selected = selectedFilter == filter,
+                                onClick = { selectedFilter = filter },
+                                label = { Text(filter, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = VaultEmerald.copy(alpha = 0.2f),
+                                    selectedLabelColor = VaultEmerald,
+                                    containerColor = VaultCardBackground,
+                                    labelColor = VaultTextSecondary
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.align(Alignment.Center),
+                            color = VaultEmerald
+                        )
+                    } else if (filteredMedia.isEmpty()) {
+                        VaultEmptyState(
+                            icon = Icons.Default.PhotoLibrary,
+                            title = if (mediaItems.isEmpty()) "No Hidden Photos or Videos" else "No Matching Media",
+                            description = if (mediaItems.isEmpty()) {
+                                "Tap '+' to encrypt & hide your private photos or videos with AES-256 military security."
+                            } else {
+                                "Try changing the filter or search query."
+                            },
+                            actionButtonText = if (mediaItems.isEmpty()) "Import Photos / Videos" else null,
+                            onActionClick = if (mediaItems.isEmpty()) { { openMediaPicker() } } else null,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(filteredMedia, key = { it.id }) { item ->
                             val isSelected = selectedItemIds[item.id] == true
                             MediaThumbnailItem(
                                 item = item,
@@ -372,6 +436,7 @@ fun MediaVaultScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

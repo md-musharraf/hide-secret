@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.NoPhotography
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
@@ -110,6 +111,12 @@ fun SecuritySettingsScreen(
     var shakeLock by remember { mutableStateOf(securityManager.isShakeToLockEnabled) }
     var screenshotBlock by remember { mutableStateOf(securityManager.isScreenshotBlocked) }
     var biometricUnlock by remember { mutableStateOf(securityManager.isBiometricEnabled) }
+    var autoLockSeconds by remember { mutableStateOf(securityManager.autoLockTimeoutSeconds) }
+    var showAutoLockDialog by remember { mutableStateOf(false) }
+
+    var showRecoveryQuestionDialog by remember { mutableStateOf(false) }
+    var recoveryQuestionInput by remember { mutableStateOf(securityManager.getSecurityQuestion()) }
+    var recoveryAnswerInput by remember { mutableStateOf("") }
 
     Scaffold(
         topBar = {
@@ -174,6 +181,23 @@ fun SecuritySettingsScreen(
                 )
             }
 
+            // Update Security Question
+            if (vaultMode == VaultMode.MASTER) {
+                item {
+                    SettingActionCard(
+                        title = "Update Recovery Question",
+                        subtitle = "Change the security question and answer used for PIN recovery",
+                        icon = Icons.Default.Security,
+                        iconColor = VaultCyan,
+                        onClick = {
+                            recoveryQuestionInput = securityManager.getSecurityQuestion()
+                            recoveryAnswerInput = ""
+                            showRecoveryQuestionDialog = true
+                        }
+                    )
+                }
+            }
+
             item {
                 SectionHeader("STEALTH & DISGUISE")
             }
@@ -225,6 +249,24 @@ fun SecuritySettingsScreen(
                         shakeLock = it
                         securityManager.isShakeToLockEnabled = it
                     }
+                )
+            }
+
+            // Auto-Lock Timeout
+            item {
+                val timeoutLabel = when (autoLockSeconds) {
+                    0 -> "Immediate when leaving app"
+                    30 -> "After 30 seconds in background"
+                    60 -> "After 1 minute in background"
+                    300 -> "After 5 minutes in background"
+                    else -> "Disabled (Manual lock only)"
+                }
+                SettingActionCard(
+                    title = "Auto-Lock Timeout",
+                    subtitle = timeoutLabel,
+                    icon = Icons.Default.Timer,
+                    iconColor = VaultCyan,
+                    onClick = { showAutoLockDialog = true }
                 )
             }
 
@@ -476,6 +518,125 @@ fun SecuritySettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showIntruderLogsDialog = false }) {
                     Text("Close", color = VaultTextSecondary)
+                }
+            }
+        )
+    }
+
+    // Auto-Lock Timeout Dialog
+    if (showAutoLockDialog) {
+        val options = listOf(
+            0 to "Immediate (on background)",
+            30 to "30 seconds",
+            60 to "1 minute",
+            300 to "5 minutes",
+            -1 to "Off (Manual lock only)"
+        )
+        AlertDialog(
+            onDismissRequest = { showAutoLockDialog = false },
+            containerColor = VaultSurface,
+            title = {
+                Text("Auto-Lock Timeout", color = VaultTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.forEach { (seconds, label) ->
+                        val selected = autoLockSeconds == seconds
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    autoLockSeconds = seconds
+                                    securityManager.autoLockTimeoutSeconds = seconds
+                                    showAutoLockDialog = false
+                                    Toast.makeText(context, "Auto-lock: $label", Toast.LENGTH_SHORT).show()
+                                },
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (selected) VaultCyan.copy(alpha = 0.2f) else VaultCardBackground
+                            )
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) VaultCyan else VaultTextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAutoLockDialog = false }) {
+                    Text("Close", color = VaultTextSecondary)
+                }
+            }
+        )
+    }
+
+    // Update Recovery Question Dialog
+    if (showRecoveryQuestionDialog) {
+        AlertDialog(
+            onDismissRequest = { showRecoveryQuestionDialog = false },
+            containerColor = VaultSurface,
+            title = {
+                Text("Update Recovery Question", color = VaultTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = recoveryQuestionInput,
+                        onValueChange = { recoveryQuestionInput = it },
+                        label = { Text("Security Question") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VaultCyan,
+                            unfocusedBorderColor = VaultBorder,
+                            focusedTextColor = VaultTextPrimary,
+                            unfocusedTextColor = VaultTextPrimary
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = recoveryAnswerInput,
+                        onValueChange = { recoveryAnswerInput = it },
+                        label = { Text("New Recovery Answer") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = VaultCyan,
+                            unfocusedBorderColor = VaultBorder,
+                            focusedTextColor = VaultTextPrimary,
+                            unfocusedTextColor = VaultTextPrimary
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (recoveryQuestionInput.isBlank() || recoveryAnswerInput.trim().length < 2) {
+                            Toast.makeText(context, "Enter a valid question and answer", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val ok = securityManager.updateSecurityQuestion(recoveryQuestionInput, recoveryAnswerInput)
+                            showRecoveryQuestionDialog = false
+                            if (ok) {
+                                Toast.makeText(context, "Recovery question updated!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Master mode required", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultCyan)
+                ) {
+                    Text("Save", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRecoveryQuestionDialog = false }) {
+                    Text("Cancel", color = VaultTextSecondary)
                 }
             }
         )

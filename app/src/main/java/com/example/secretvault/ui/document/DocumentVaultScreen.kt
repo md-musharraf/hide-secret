@@ -81,6 +81,7 @@ import com.example.secretvault.theme.VaultTextMuted
 import com.example.secretvault.theme.VaultTextPrimary
 import com.example.secretvault.theme.VaultTextSecondary
 import com.example.secretvault.ui.common.VaultEmptyState
+import com.example.secretvault.ui.common.VaultSearchField
 import com.example.secretvault.ui.common.VaultTopAppBar
 import com.example.secretvault.ui.media.getFileNameFromUri
 import kotlinx.coroutines.launch
@@ -103,9 +104,14 @@ fun DocumentVaultScreen(
 
     var docItems by remember { mutableStateOf<List<VaultItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf("") }
     var previewDocItem by remember { mutableStateOf<VaultItem?>(null) }
     var previewDocContent by remember { mutableStateOf<String?>(null) }
     var itemToExport by remember { mutableStateOf<VaultItem?>(null) }
+
+    val filteredDocs = docItems.filter {
+        searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
+    }
 
     fun refreshList() {
         scope.launch {
@@ -240,33 +246,52 @@ fun DocumentVaultScreen(
         },
         containerColor = VaultBackground
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = VaultBlue
+            if (docItems.isNotEmpty()) {
+                VaultSearchField(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    placeholder = "Search encrypted documents...",
+                    accentColor = VaultBlue,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
-            } else if (docItems.isEmpty()) {
-                VaultEmptyState(
-                    icon = Icons.Default.Description,
-                    title = "No Hidden Documents",
-                    description = "Hide confidential PDFs, invoices, contracts, spreadsheets, or text files securely.",
-                    actionButtonText = "Import Document",
-                    onActionClick = { openDocPicker() },
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(docItems, key = { it.id }) { item ->
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = VaultBlue
+                    )
+                } else if (filteredDocs.isEmpty()) {
+                    VaultEmptyState(
+                        icon = Icons.Default.Description,
+                        title = if (docItems.isEmpty()) "No Hidden Documents" else "No Matching Documents",
+                        description = if (docItems.isEmpty()) {
+                            "Hide confidential PDFs, invoices, contracts, spreadsheets, or text files securely."
+                        } else {
+                            "Try a different search keyword."
+                        },
+                        actionButtonText = if (docItems.isEmpty()) "Import Document" else null,
+                        onActionClick = if (docItems.isEmpty()) { { openDocPicker() } } else null,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(filteredDocs, key = { it.id }) { item ->
                         DocumentItemRow(
                             item = item,
                             onClick = {
@@ -297,11 +322,13 @@ fun DocumentVaultScreen(
                             }
                         )
                     }
-                    item {
-                        Spacer(modifier = Modifier.height(90.dp))
+                        item {
+                            Spacer(modifier = Modifier.height(90.dp))
+                        }
                     }
                 }
             }
+        }
         }
     }
 
